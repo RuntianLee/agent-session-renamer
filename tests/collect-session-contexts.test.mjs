@@ -1015,6 +1015,28 @@ test("bare slash commands record their interaction date instead of falling back 
   });
 });
 
+test("the running Claude session uses today's date from the session IDs Claude Code injects", () => {
+  claudeFixture(({ writeTranscript, writeDesktop, collect }) => {
+    const today = new Date().toISOString().slice(0, 10);
+    writeTranscript(uuid(1), [claudeEntry("user", "Review the latest renamer commit", "2026-10-26T08:00:00Z")]);
+    writeTranscript(uuid(2), [claudeEntry("user", "Another older desktop session", "2026-10-25T08:00:00Z")]);
+    writeTranscript(uuid(3), [claudeEntry("user", "Terminal session still running", "2026-10-24T08:00:00Z")]);
+    writeDesktop("current", { cliSessionId: uuid(1), title: "Untitled", createdAt: 1, lastActivityAt: 300 });
+    writeDesktop("other", { cliSessionId: uuid(2), title: "Untitled", createdAt: 1, lastActivityAt: 200 });
+    const dates = result => Object.fromEntries(result.sessions.map(session => [session.id, session.date]));
+
+    // Claude Code exports its transcript ID; the desktop app also exports its own `local_…` ID.
+    assert.deepEqual(dates(collect("claude-desktop", ["--check-only"], { CLAUDE_CODE_SESSION_ID: uuid(1) })),
+      { local_current: today, local_other: "2026-10-25" });
+    assert.deepEqual(dates(collect("claude-desktop", ["--check-only"], { CLAUDE_CODE_HOST_SESSION_ID: "local_current" })),
+      { local_current: today, local_other: "2026-10-25" });
+    assert.deepEqual(dates(collect("claude-cli", ["--check-only"], { CLAUDE_CODE_SESSION_ID: uuid(3) })),
+      { [uuid(3)]: today });
+    assert.deepEqual(dates(collect("claude-desktop", ["--check-only"])),
+      { local_current: "2026-10-26", local_other: "2026-10-25" });
+  });
+});
+
 test("antigravity auto-detects local root conversations, extracts clean transcript context, and renames safely", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-session-renamer-agy-"));
   const csrfToken = "test-csrf-token";

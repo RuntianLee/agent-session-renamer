@@ -238,11 +238,11 @@ export function claudeSessions({ platform, claudeDir, desktopDir, ids, limit, of
     total: candidates.length,
     sessions: selected.map(candidate => {
       const transcript = read(candidate);
-      const activeId = process.env.CLAUDE_SESSION_ID;
-      const active = Boolean(activeId && (
-        candidate.id === activeId
-        || (Array.isArray(candidate.transcripts) && candidate.transcripts.includes(activeId))
-      ));
+      // Claude Code exports the running transcript ID; the desktop app also
+      // exports its own `local_…` session ID.
+      const activeIds = [process.env.CLAUDE_CODE_SESSION_ID, process.env.CLAUDE_CODE_HOST_SESSION_ID].filter(Boolean);
+      const active = activeIds.some(activeId => candidate.id === activeId
+        || (Array.isArray(candidate.transcripts) && candidate.transcripts.includes(activeId)));
       return {
         id: candidate.id,
         title: platform === "claude-desktop" ? candidate.title : transcript.customTitle,

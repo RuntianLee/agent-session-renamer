@@ -98,12 +98,18 @@ export class Conversation {
 
   add(role, text, timestamp) {
     if (!meaningful(text)) return;
+    this.touch(timestamp);
+    if (this.includeContext) (role === "user" ? this.users : this.assistants).push(text);
+  }
+
+  // Records an explicit user command timestamp without adding bare command
+  // syntax to the sampled topic goals.
+  touch(timestamp) {
     const messageAtMs = Date.parse(timestamp);
     if (Number.isFinite(messageAtMs)
       && (this.lastConversationAtMs === null || messageAtMs > this.lastConversationAtMs)) {
       this.lastConversationAtMs = messageAtMs;
     }
-    if (this.includeContext) (role === "user" ? this.users : this.assistants).push(text);
   }
 
   context(title) {

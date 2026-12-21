@@ -127,22 +127,26 @@ function textBlocks(content) {
 // separate <local-command-stdout> entry. Only a command with arguments says
 // what the user wanted; the bare command and its output do not.
 function userGoal(text) {
-  if (/^\s*<local-command-stdout>/.test(text)) return "";
+  if (/^\s*<local-command-stdout>/.test(text)) return { goal: "", bareCommand: false };
   const command = text.match(/<command-name>([^<]*)<\/command-name>/);
   if (command) {
     const args = text.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1].trim() ?? "";
-    return args ? meaningfulUserGoal(`${command[1].trim()} ${args}`) : "";
+    return args
+      ? { goal: meaningfulUserGoal(`${command[1].trim()} ${args}`), bareCommand: false }
+      : { goal: "", bareCommand: Boolean(command[1].trim()) };
   }
-  return meaningfulUserGoal(text);
+  return { goal: meaningfulUserGoal(text), bareCommand: false };
 }
 
 function conversationEntry(entry) {
   if (entry.type !== "user" && entry.type !== "assistant") return null;
   if (entry.isSidechain || entry.isMeta || entry.isCompactSummary || entry.isApiErrorMessage) return null;
   const text = textBlocks(entry.message?.content);
-  return entry.type === "user"
-    ? { role: "user", text: userGoal(text) }
-    : { role: "assistant", text: cleanText(text) };
+  if (entry.type === "user") {
+    const { goal, bareCommand } = userGoal(text);
+    return { role: "user", text: goal, bareCommand };
+  }
+  return { role: "assistant", text: cleanText(text), bareCommand: false };
 }
 
 function readTranscript(path, includeContext) {
@@ -158,7 +162,8 @@ function readTranscript(path, includeContext) {
     if (!turn) return;
     const atMs = Date.parse(entry.timestamp);
     if (Number.isFinite(atMs) && firstAtMs === null) firstAtMs = atMs;
-    conversation.add(turn.role, turn.text, entry.timestamp);
+    if (turn.bareCommand) conversation.touch(entry.timestamp);
+    else conversation.add(turn.role, turn.text, entry.timestamp);
   });
   return { conversation, customTitle, firstAtMs };
 }
@@ -233,10 +238,16 @@ export function claudeSessions({ platform, claudeDir, desktopDir, ids, limit, of
     total: candidates.length,
     sessions: selected.map(candidate => {
       const transcript = read(candidate);
+      const activeId = process.env.CLAUDE_SESSION_ID;
+      const active = Boolean(activeId && (
+        candidate.id === activeId
+        || (Array.isArray(candidate.transcripts) && candidate.transcripts.includes(activeId))
+      ));
       return {
         id: candidate.id,
         title: platform === "claude-desktop" ? candidate.title : transcript.customTitle,
         archived: candidate.archived,
+        active,
         createdAtMs: candidate.createdAtMs || transcript.firstAtMs || candidate.recencyMs,
         conversation: () => transcript.conversation,
       };

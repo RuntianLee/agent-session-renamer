@@ -140,6 +140,7 @@ export function codexSessions({ db, sessionIndex, ids, limit, offset, includeCon
       // exceeds every template's maximum, so the cut cannot hide a valid title.
       title: latestTitles.get(row.id)?.title ?? row.title ?? "",
       archived: Boolean(row.archived),
+      active: Boolean(process.env.CODEX_THREAD_ID && row.id === process.env.CODEX_THREAD_ID),
       createdAtMs: row.created_at_ms,
       conversation: () => readConversation(row.rollout_path, includeContext),
     })),

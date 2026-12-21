@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import http from "node:http";
 import test from "node:test";
+import { promisify } from "node:util";
 import zlib from "node:zlib";
+
+const execFileAsync = promisify(execFile);
 
 const skillDir = new URL("..", import.meta.url).pathname;
 const script = join(skillDir, "scripts", "collect-session-contexts.mjs");
@@ -12,9 +16,24 @@ const skillFile = join(skillDir, "SKILL.md");
 const agentMetadata = join(skillDir, "agents", "openai.yaml");
 const templateScript = join(skillDir, "scripts", "title-template.mjs");
 const templateModule = join(skillDir, "scripts", "lib", "title-template.mjs");
+const antigravityRenameScript = join(skillDir, "scripts", "antigravity-rename.mjs");
 
-// Keep a saved template on this machine from changing test results.
+// Keep a saved template or the host agent running the suite from changing test results.
 process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "agent-session-renamer-config-"));
+
+function cleanClientEnv(overrides = {}) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^(ANTIGRAVITY_|CODEX_|CLAUDE_CODE_|CLAUDECODE$|CLAUDE_SESSION_ID$)/.test(key)) {
+      delete env[key];
+    }
+  }
+  return { ...env, ...overrides };
+}
+
+function codexEnv(overrides = {}) {
+  return cleanClientEnv({ CODEX_THREAD_ID: "fixture-runner", ...overrides });
+}
 
 function createDb(db, rows) {
   execFileSync("sqlite3", [
@@ -88,7 +107,7 @@ test("latest session index title overrides stale SQLite metadata", () => {
     const result = JSON.parse(execFileSync("node", [
       script, "--db", db, "--session-index", sessionIndex,
       "--check-only", "--limit", "10",
-    ], { encoding: "utf8", env: { ...process.env, TZ: "UTC" } }));
+    ], { encoding: "utf8", env: codexEnv({ TZ: "UTC" }) }));
 
     assert.equal(
       result.sessions[0].currentTitle,
@@ -125,7 +144,7 @@ test("default invocation includes dated and archived roots", () => {
     const output = execFileSync("node", [
       script, "--db", db, "--session-index", join(dir, "missing-index.jsonl"),
       "--limit", "10",
-    ], { encoding: "utf8" });
+    ], { encoding: "utf8", env: codexEnv() });
     const result = JSON.parse(output);
 
     assert.equal(result.mode, "all");
@@ -195,7 +214,7 @@ test("last meaningful conversation dates use the system time zone", () => {
       "--limit", "10",
     ], {
       encoding: "utf8",
-      env: { ...process.env, TZ: "Asia/Tokyo" },
+      env: codexEnv({ TZ: "Asia/Tokyo" }),
     });
     const result = JSON.parse(output);
     const checkOnly = JSON.parse(execFileSync("node", [
@@ -203,7 +222,7 @@ test("last meaningful conversation dates use the system time zone", () => {
       "--check-only", "--limit", "10",
     ], {
       encoding: "utf8",
-      env: { ...process.env, TZ: "Asia/Tokyo" },
+      env: codexEnv({ TZ: "Asia/Tokyo" }),
     }));
 
     assert.equal(
@@ -243,7 +262,7 @@ test("long sessions are sampled across the full goal arc", () => {
     const output = execFileSync("node", [
       script, "--db", db, "--session-index", join(dir, "missing-index.jsonl"),
       "--limit", "10",
-    ], { encoding: "utf8" });
+    ], { encoding: "utf8", env: codexEnv() });
     const context = JSON.parse(output).sessions[0].context;
 
     assert.match(context, /Meaningful goal 1:/);
@@ -295,8 +314,9 @@ test("language selection is explicit and production skill content is English", (
     readFileSync(script, "utf8"),
     readFileSync(templateScript, "utf8"),
     readFileSync(templateModule, "utf8"),
-    ...["context.mjs", "codex-source.mjs", "claude-source.mjs"].map(name => readFileSync(join(skillDir, "scripts", "lib", name), "utf8")),
+    ...["context.mjs", "codex-source.mjs", "claude-source.mjs", "antigravity-source.mjs", "detect-platform.mjs"].map(name => readFileSync(join(skillDir, "scripts", "lib", name), "utf8")),
     readFileSync(join(skillDir, "scripts", "claude-cli-rename.mjs"), "utf8"),
+    readFileSync(antigravityRenameScript, "utf8"),
     readFileSync(agentMetadata, "utf8"),
   ].join("\n");
 
@@ -320,9 +340,9 @@ function fixture(callback, rows = []) {
   const dir = mkdtempSync(join(tmpdir(), "agent-session-renamer-regression-"));
   const db = join(dir, "state.sqlite");
   const sessionIndex = join(dir, "index.jsonl");
-  const invoke = (args = []) => execFileSync("node", [
+  const invoke = (args = [], envOverrides = {}) => execFileSync("node", [
     script, "--db", db, "--session-index", sessionIndex, ...args,
-  ], { encoding: "utf8", stdio: "pipe", env: { ...process.env, TZ: "UTC" } });
+  ], { encoding: "utf8", stdio: "pipe", env: codexEnv({ TZ: "UTC", ...envOverrides }) });
   try {
     createDb(db, rows);
     callback({ dir, db, sessionIndex, invoke });
@@ -353,7 +373,7 @@ test("SQLite reads only the requested metadata page and leaves missing databases
     assert.equal(result.nextOffset, 12);
     const missing = join(dir, "missing.sqlite");
     assert.throws(() => execFileSync("node", [script, "--db", missing, "--session-index", sessionIndex],
-      { encoding: "utf8", stdio: "pipe" }), error => {
+      { encoding: "utf8", stdio: "pipe", env: codexEnv() }), error => {
       assert.match(error.stderr, /SQLite metadata/);
       assert.doesNotMatch(error.stderr, /execFileSync|stderr:|stdout:|at /);
       return true;
@@ -444,7 +464,7 @@ test("compressed rollouts are read when the recorded path was replaced by .zst",
     )}`;
     const cli = JSON.parse(execFileSync("node", [
       "--import", withoutZlibZstd, script, "--db", db, "--session-index", sessionIndex,
-    ], { encoding: "utf8", stdio: "pipe", env: { ...process.env, TZ: "UTC" } }));
+    ], { encoding: "utf8", stdio: "pipe", env: codexEnv({ TZ: "UTC" }) }));
     assert.deepEqual(cli.sessions, context.sessions);
 
     execFileSync("sqlite3", [db, `UPDATE threads SET rollout_path='${sqlString(`${rollout}.zst`)}';`]);
@@ -693,13 +713,12 @@ function claudeFixture(callback) {
   const writeDesktop = (id, record) => writeFileSync(join(organization, `local_${id}.json`), JSON.stringify({
     sessionId: `local_${id}`, cwd: "/Users/example/project", isArchived: false, titleSource: "user", ...record,
   }));
-  // The suite may itself run inside the desktop app; fixtures choose the signed-in account explicitly.
   const collect = (platform, args = [], signedIn = {}) => JSON.parse(execFileSync("node", [
     script, "--platform", platform, "--claude-dir", claudeDir, "--desktop-dir", desktopRoot, ...args,
   ], {
     encoding: "utf8",
     stdio: "pipe",
-    env: { ...process.env, TZ: "UTC", CLAUDE_CODE_ACCOUNT_UUID: "", CLAUDE_CODE_ORGANIZATION_UUID: "", ...signedIn },
+    env: cleanClientEnv({ TZ: "UTC", ...signedIn }),
   }));
   const rename = (id, title, extra = []) => JSON.parse(execFileSync("node", [
     renameScript, "--id", id, "--title", title, "--claude-dir", claudeDir, "--desktop-dir", desktopRoot, ...extra,
@@ -827,7 +846,7 @@ test("claude-cli lists terminal transcripts outside the desktop app and renames 
 test("unknown platforms are rejected", () => {
   fixture(({ invoke }) => {
     assert.throws(() => invoke(["--platform", "chatgpt"]), error => {
-      assert.match(error.stderr, /--platform must be one of codex, claude-desktop, claude-cli/);
+      assert.match(error.stderr, /--platform must be one of auto, codex, claude-desktop, claude-cli, antigravity/);
       return true;
     });
   });
@@ -835,10 +854,15 @@ test("unknown platforms are rejected", () => {
 
 test("skill routes each client to its own collector platform and rename method", () => {
   const skill = readFileSync(skillFile, "utf8");
-  for (const platform of ["codex", "claude-desktop", "claude-cli"]) assert.match(skill, new RegExp(`\\| \`${platform}\` \\|`));
+  for (const platform of ["codex", "claude-desktop", "claude-cli", "antigravity"]) {
+    assert.match(skill, new RegExp(`\\| \`${platform}\` \\|`));
+  }
+  assert.match(skill, /--platform auto/);
   assert.match(skill, /--platform <platform> --check-only --limit 20/);
   assert.match(skill, /set_session_title/);
   assert.match(skill, /claude-cli-rename\.mjs --id/);
+  assert.match(skill, /antigravity-rename\.mjs --id/);
+  assert.match(skill, /never fall back to scanning or renaming another client's sessions/);
   assert.match(skill, /never write titles into session files, databases, or app metadata yourself/);
   assert.doesNotMatch(skill, /~\/\.codex\/skills\/(agent|codex)-session-renamer\/scripts/);
 });
@@ -924,5 +948,258 @@ test("a template saved under the old skill name keeps working until a new one is
     assert.equal(run(["show", "--config", join(home, "elsewhere.json")]).configured, false);
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("auto platform detection routes each client and blocks unknown or ambiguous environments", () => {
+  claudeFixture(({ claudeDir, desktopRoot, writeTranscript, writeDesktop }) => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-session-renamer-auto-"));
+    const db = join(dir, "state.sqlite");
+    const sessionIndex = join(dir, "index.jsonl");
+    createDb(db, ["INSERT INTO threads VALUES ('codex-root','',1,1000,1,'Codex title',0,'user');"]);
+    writeTranscript(uuid(1), [claudeEntry("user", "Desktop auto detection goal", "2026-01-02T10:00:00Z")]);
+    writeDesktop("desk", { cliSessionId: uuid(1), title: "Desktop title", createdAt: 1, lastActivityAt: 2 });
+    writeTranscript(uuid(2), [claudeEntry("user", "Terminal auto detection goal", "2026-01-03T10:00:00Z")]);
+
+    const runAuto = env => JSON.parse(execFileSync("node", [
+      script, "--check-only", "--db", db, "--session-index", sessionIndex,
+      "--claude-dir", claudeDir, "--desktop-dir", desktopRoot,
+    ], { encoding: "utf8", stdio: "pipe", env: cleanClientEnv({ TZ: "UTC", ...env }) }));
+
+    try {
+      const codex = runAuto({ CODEX_THREAD_ID: "codex-root" });
+      assert.equal(codex.platform, "codex");
+      assert.deepEqual(codex.sessions.map(s => s.id), ["codex-root"]);
+      // Active session uses today's date instead of its 1970 creation fallback.
+      assert.equal(codex.sessions[0].date, new Date().toISOString().slice(0, 10));
+
+      const desktop = runAuto({ CLAUDE_CODE_ACCOUNT_UUID: "acc", CLAUDE_CODE_ORGANIZATION_UUID: "org", CLAUDECODE: "1" });
+      assert.equal(desktop.platform, "claude-desktop");
+      assert.deepEqual(desktop.sessions.map(s => s.id), ["local_desk"]);
+
+      const cli = runAuto({ CLAUDECODE: "1" });
+      assert.equal(cli.platform, "claude-cli");
+      assert.deepEqual(cli.sessions.map(s => s.id), [uuid(2)]);
+
+      assert.throws(() => runAuto({}), error => {
+        assert.match(error.stderr, /platform detection failed \(unknown client environment/);
+        return true;
+      });
+
+      assert.throws(() => runAuto({ ANTIGRAVITY_AGENT: "1", CLAUDECODE: "1" }), error => {
+        assert.match(error.stderr, /platform detection failed \(ambiguous client environment: antigravity, claude-cli/);
+        return true;
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test("bare slash commands record their interaction date instead of falling back to an old creation date", () => {
+  claudeFixture(({ writeTranscript, writeDesktop, collect }) => {
+    const command = name => `<command-name>${name}</command-name>\n<command-message>${name.slice(1)}</command-message>\n<command-args></command-args>`;
+    writeTranscript(uuid(1), [
+      claudeEntry("user", command("/agent-session-renamer"), "2026-12-16T08:00:00Z"),
+    ]);
+    writeDesktop("current", {
+      cliSessionId: uuid(1),
+      title: "2026-10-26｜Stale creation date title",
+      createdAt: Date.parse("2026-10-26T08:00:00Z"),
+      lastActivityAt: Date.parse("2026-12-16T08:00:00Z"),
+    });
+    const result = collect("claude-desktop");
+    assert.equal(result.sessions[0].date, "2026-12-16");
+    assert.equal(result.sessions[0].compliant, false);
+    assert.doesNotMatch(result.sessions[0].context, /Session goal/);
+  });
+});
+
+test("antigravity auto-detects local root conversations, extracts clean transcript context, and renames safely", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-session-renamer-agy-"));
+  const csrfToken = "test-csrf-token";
+  const conversations = new Map([
+    [uuid(1), {
+      id: uuid(1),
+      metadata: { createTime: "2026-01-01T00:00:00Z", rootConversationId: uuid(1) },
+      annotations: { title: "Raw Antigravity title", archived: false, pinned: true },
+      state: { summary: "Auto summary", runState: "RUN_STATE_IDLE", updateTime: "2026-01-05T12:00:00Z" },
+    }],
+    [uuid(2), {
+      id: uuid(2),
+      metadata: { createTime: "2026-01-01T00:00:00Z", rootConversationId: uuid(2) },
+      annotations: { title: "2026-01-03｜Archived compliant topic", archived: true },
+      state: { summary: "Archived summary", runState: "RUN_STATE_IDLE", updateTime: "2026-01-03T12:00:00Z" },
+    }],
+    [uuid(3), {
+      id: uuid(3),
+      metadata: { createTime: "2026-01-01T00:00:00Z", parentConversationId: uuid(1), rootConversationId: uuid(1) },
+      annotations: { title: "Subagent session" },
+      state: { updateTime: "2026-01-06T12:00:00Z" },
+    }],
+    [uuid(4), {
+      id: uuid(4),
+      metadata: { createTime: "2026-01-01T00:00:00Z", rootConversationId: uuid(4) },
+      annotations: { title: "Empty draft without transcript" },
+      state: { updateTime: "2026-01-07T12:00:00Z" },
+    }],
+  ]);
+
+  const writeAgyTranscript = (id, entries) => {
+    const logsDir = join(dir, "brain", id, ".system_generated", "logs");
+    mkdirSync(logsDir, { recursive: true });
+    writeFileSync(join(logsDir, "transcript.jsonl"), `${entries.map(e => JSON.stringify(e)).join("\n")}\n`);
+  };
+
+  writeAgyTranscript(uuid(1), [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      created_at: "2026-01-04T09:00:00Z",
+      content: "<USER_REQUEST>\n/agent-session-renamer \n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nSecret metadata sentinel\n</ADDITIONAL_METADATA>",
+    },
+    {
+      step_index: 1,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      created_at: "2026-01-05T10:00:00Z",
+      content: "<USER_REQUEST>\nBuild Antigravity platform auto-detection for the renamer\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nModel changed secret\n</USER_SETTINGS_CHANGE>",
+    },
+    {
+      step_index: 2,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-01-08T10:00:00Z",
+      content: "Intermediate tool call commentary must not shift date",
+      tool_calls: [{ name: "read_file", args: {} }],
+    },
+    {
+      step_index: 3,
+      source: "MODEL",
+      type: "GENERIC",
+      created_at: "2026-01-09T10:00:00Z",
+      content: "Tool output sentinel must not appear",
+    },
+    {
+      step_index: 4,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-01-05T11:00:00Z",
+      content: "Implemented automatic client detection and verified Antigravity renames.",
+    },
+  ]);
+
+  writeAgyTranscript(uuid(2), [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      created_at: "2026-01-03T08:00:00Z",
+      content: "<USER_REQUEST>\nAudit archived session preservation\n</USER_REQUEST>",
+    },
+  ]);
+
+  writeAgyTranscript(uuid(3), [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      created_at: "2026-01-06T08:00:00Z",
+      content: "<USER_REQUEST>\nSubagent prompt text\n</USER_REQUEST>",
+    },
+  ]);
+
+  const server = http.createServer((req, res) => {
+    if (req.headers["x-antigravity-csrf-token"] !== csrfToken || req.headers["connect-protocol-version"] !== "1") {
+      res.writeHead(403).end(JSON.stringify({ error: "forbidden" }));
+      return;
+    }
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => {
+      const payload = body ? JSON.parse(body) : {};
+      if (req.url === "/product.v1.ConversationService/ListConversations") {
+        const all = [...conversations.values()];
+        const page = payload.pageToken === "page-2" ? all.slice(2) : all.slice(0, 2);
+        const nextPageToken = payload.pageToken === "page-2" ? "" : "page-2";
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ conversations: page, nextPageToken }));
+        return;
+      }
+      if (req.url === "/product.v1.ConversationService/GetConversation") {
+        const found = conversations.get(payload.conversationId);
+        if (!found) {
+          res.writeHead(404).end(JSON.stringify({ error: "not found" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(found));
+        return;
+      }
+      if (req.url === "/product.v1.ConversationService/UpdateConversation") {
+        const found = conversations.get(payload.conversationId);
+        if (!found) {
+          res.writeHead(404).end(JSON.stringify({ error: "not found" }));
+          return;
+        }
+        found.annotations = { ...found.annotations, ...payload.annotations };
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(found));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const agyEnv = cleanClientEnv({
+    TZ: "UTC",
+    ANTIGRAVITY_AGENT: "1",
+    ANTIGRAVITY_APP_DATA_DIR: dir,
+    ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${port}`,
+    ANTIGRAVITY_CSRF_TOKEN: csrfToken,
+  });
+
+  const runNode = async (target, args) => {
+    const { stdout } = await execFileAsync("node", [target, ...args], { encoding: "utf8", env: agyEnv });
+    return JSON.parse(stdout);
+  };
+
+  try {
+    // Omitting --platform uses auto-detection and resolves to antigravity.
+    const checked = await runNode(script, ["--check-only", "--limit", "20", "--offset", "0"]);
+    assert.equal(checked.platform, "antigravity");
+    assert.equal(checked.total, 2);
+    assert.deepEqual(checked.sessions.map(s => s.id), [uuid(1), uuid(2)]);
+    assert.equal(checked.sessions[0].date, "2026-01-05");
+    assert.equal(checked.sessions[0].compliant, false);
+    assert.equal(checked.sessions[1].archived, true);
+    assert.equal(checked.sessions[1].compliant, true);
+
+    const full = await runNode(script, ["--platform", "antigravity", "--ids", `${uuid(1)},${uuid(2)}`]);
+    assert.match(full.sessions[0].context, /Session goal 1\/1: Build Antigravity platform auto-detection for the renamer/);
+    assert.match(full.sessions[0].context, /Latest outcome: Implemented automatic client detection and verified Antigravity renames\./);
+    assert.doesNotMatch(full.sessions[0].context, /Secret metadata|Model changed|Intermediate tool call|Tool output sentinel|\/agent-session-renamer/);
+
+    const renamed = await runNode(antigravityRenameScript, ["--id", uuid(1), "--title", "2026-01-05｜Antigravity client detection"]);
+    assert.equal(renamed.renamed, true);
+    assert.equal(conversations.get(uuid(1)).annotations.pinned, true);
+
+    const rechecked = await runNode(script, ["--check-only", "--ids", `${uuid(1)},${uuid(2)}`]);
+    assert.equal(rechecked.batchCompliant, true);
+
+    // Subagent conversations and invalid IDs are rejected.
+    await assert.rejects(
+      () => execFileAsync("node", [antigravityRenameScript, "--id", uuid(3), "--title", "2026-01-06｜Subagent rename attempt"], { encoding: "utf8", env: agyEnv }),
+      error => {
+        assert.match(error.stderr, /subagent conversation is out of scope/);
+        return true;
+      },
+    );
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
   }
 });

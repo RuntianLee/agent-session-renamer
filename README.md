@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-Manually repair recent root Codex and Claude Code session titles as `YYYY-MM-DD｜Core topic summary` (or your own template), scanning newest-first and stopping at the first fully compliant batch.
+Manually repair recent root Codex, Claude Code, and Antigravity session titles as `YYYY-MM-DD｜Core topic summary` (or your own template), scanning newest-first and stopping at the first fully compliant batch.
 
 Formerly `codex-session-renamer`; see [Upgrading from codex-session-renamer](#upgrading-from-codex-session-renamer).
 
@@ -12,7 +12,7 @@ Formerly `codex-session-renamer`; see [Upgrading from codex-session-renamer](#up
 
 | Capability | Behavior |
 | --- | --- |
-| Codex and Claude Code | Works in Codex, in the Claude desktop app's Code tab, and in Claude Code in a terminal or IDE. |
+| Multi-client auto-detection | Works in Codex, the Claude desktop app's Code tab, Claude Code in a terminal or IDE, and Google Antigravity, automatically detecting the calling client and refusing unknown environments. |
 | Semantic titles | Uses the dominant theme across the full goal arc, refined by the actual outcome. |
 | Last conversation date | Dates every title with its last meaningful conversation in the system's current time zone. |
 | Incremental manual run | Checks 20 newest-first; renames the whole batch when any title is invalid, then stops at the first fully compliant batch. |
@@ -69,7 +69,8 @@ The selected language applies to every generated title and all user-visible outp
 - One of:
   - OpenAI Codex with access to local thread-management tools and a local session catalog at `~/.codex/state_5.sqlite`;
   - the Claude desktop app (Code tab), whose `set_session_title` tool renames sessions;
-  - Claude Code in a terminal or IDE, with transcripts under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`).
+  - Claude Code in a terminal or IDE, with transcripts under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`);
+  - Google Antigravity, with local `ConversationService` variables (`ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`) and transcripts under `~/.gemini/antigravity/brain` (or `$ANTIGRAVITY_APP_DATA_DIR/brain`).
 - Node.js 20 or newer. Reading compressed rollouts needs Node.js 22.15+ / 23.8+, or the `zstd` command on `PATH` for older versions.
 - `sqlite3` available on `PATH` (Codex only).
 - Tested on macOS. The Claude desktop app's session folder on Windows (`%APPDATA%\Claude\claude-code-sessions`) and Linux (`~/.config/Claude/claude-code-sessions`) is assumed, not tested.
@@ -84,15 +85,15 @@ Install the agent-session-renamer Skill from the root of https://github.com/Runt
 
 Codex will use its built-in Skill Installer to place the Skill under `$CODEX_HOME/skills`. The installed Skill becomes available on the next turn.
 
-## Install for Claude Code
+## Install for Claude Code and Antigravity
 
-Clone the repository into your personal skills folder; the desktop app's Code tab and terminal Claude Code both read it:
+Clone the repository into `~/.claude/skills/agent-session-renamer`; the Claude desktop app's Code tab, terminal Claude Code, and Antigravity (which discovers `~/.claude/skills` and `~/.agents/skills`) all read it:
 
 ```bash
 git clone https://github.com/RuntianLee/agent-session-renamer ~/.claude/skills/agent-session-renamer
 ```
 
-Then run `/agent-session-renamer` or ask Claude to repair recent session titles. The Skill detects whether it runs in the desktop app or a terminal; `platform=claude-desktop` or `platform=claude-cli` overrides that.
+Then run `/agent-session-renamer` or ask the agent to repair recent session titles. The collector automatically detects whether it runs in Codex, the Claude desktop app, terminal Claude Code, or Antigravity from runtime environment variables (and stops instead of touching another client's sessions if the environment is unknown); `platform=codex`, `platform=claude-desktop`, `platform=claude-cli`, or `platform=antigravity` overrides that.
 
 ## Upgrading from codex-session-renamer
 
@@ -142,10 +143,11 @@ You can also ask it to change or reset the template; it previews the result and 
    | `codex` | Root Codex threads | The app's `recency_at_ms` | Newest dated `session_index.jsonl` entry, else SQLite |
    | `claude-desktop` | Code sessions with a local transcript, from the one desktop account that has sessions | Last activity in the app | The app's title |
    | `claude-cli` | Terminal and IDE transcripts that no desktop account owns and that contain a user goal | Transcript modification time | Latest `custom-title` record |
+   | `antigravity` | Local root Antigravity conversations with a local `brain/<id>` transcript | `ConversationService` update order | `annotations.title` |
 
 3. Checks at most 20 sessions and returns `batchCompliant` plus `noncompliantCount`. Each title's date is calculated separately from that session's meaningful conversation timestamps.
 4. Stops immediately when every returned title is compliant.
-5. If any title is invalid, retains the checked batch's IDs and next offset, reads context by those exact IDs, and renames every session in that batch: `set_thread_title` in Codex, `set_session_title` in the desktop app, or `claude-cli-rename.mjs` in a terminal.
+5. If any title is invalid, retains the checked batch's IDs and next offset, reads context by those exact IDs, and renames every session in that batch: `set_thread_title` in Codex, `set_session_title` in the Claude desktop app, `claude-cli-rename.mjs` in a terminal, or `antigravity-rename.mjs` in Antigravity.
 6. Temporarily unarchives archived Codex threads or desktop sessions, renames them, and restores their original archive state even if a write fails. A desktop rename you decline is reported as skipped.
 7. Rechecks those same IDs, verifying the actual titles and archive states. Retries an unpersisted write once and reports any remaining failure.
 8. After a repaired batch passes verification, continues from its saved next offset until the next initially checked batch is compliant or the end is reached.
@@ -164,7 +166,7 @@ It improves the experience in Codex, but it does not scan or rename sessions. Cl
 
 ### `scripts/`
 
-This folder contains the helpers that check titles and prepare session information. `collect-session-contexts.mjs --platform codex|claude-desktop|claude-cli` reads Codex's catalog, the Claude desktop app's session list, or terminal Claude Code transcripts; the platform-specific readers live in `scripts/lib/`.
+This folder contains the helpers that check titles and prepare session information. `collect-session-contexts.mjs` (defaulting to `--platform auto`, or an explicit `codex|claude-desktop|claude-cli|antigravity`) detects the calling client from its runtime environment variables and reads Codex's catalog, the Claude desktop app's session list, terminal Claude Code transcripts, or Antigravity's local `ConversationService` and `brain/` transcripts; the platform-specific readers live in `scripts/lib/`.
 
 In simple terms, the script:
 
@@ -185,7 +187,7 @@ Run the tests with `node --test tests/`.
 | --- | --- |
 | Session content | Read locally only to extract compact naming context. |
 | Database | Queried for session metadata; titles are not written directly to SQLite. |
-| Renaming | Codex and the Claude desktop app rename through their official tools. Terminal Claude Code sessions get a `custom-title` record appended to their transcript, the same record the Claude Agent SDK's `renameSession()` writes; nothing else in the transcript changes. |
+| Renaming | Codex and the Claude desktop app rename through their official tools. Terminal Claude Code sessions get a `custom-title` record appended to their transcript, the same record the Claude Agent SDK's `renameSession()` writes. Antigravity conversations update `annotations.title` through the local `ConversationService/UpdateConversation` API. |
 | Archived tasks | Restores the original archived state after renaming. |
 | Exclusions | Never selects ChatGPT conversations, claude.ai cloud sessions, or subagents. Terminal renames refuse sessions the desktop app owns. |
 | Automation | Never creates or updates scheduled automations. |
@@ -201,13 +203,16 @@ Run the tests with `node --test tests/`.
 ├── agents/
 │   └── openai.yaml
 ├── scripts/
+│   ├── antigravity-rename.mjs
+│   ├── claude-cli-rename.mjs
 │   ├── collect-session-contexts.mjs
 │   ├── title-template.mjs
-│   ├── claude-cli-rename.mjs
 │   └── lib/
+│       ├── antigravity-source.mjs
 │       ├── claude-source.mjs
 │       ├── codex-source.mjs
 │       ├── context.mjs
+│       ├── detect-platform.mjs
 │       └── title-template.mjs
 └── tests/
     └── collect-session-contexts.test.mjs

@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-手动修复近期 Codex 和 Claude Code 根会话标题，统一生成 `YYYY-MM-DD｜核心内容总结`（也可以换成自己的模板）。按会话活跃时间从新到旧扫描，遇到首个全合规批次就停止；标题日期单独按有效对话时间计算。
+手动修复近期 Codex、Claude Code 和 Antigravity 根会话标题，统一生成 `YYYY-MM-DD｜核心内容总结`（也可以换成自己的模板）。按会话活跃时间从新到旧扫描，遇到首个全合规批次就停止；标题日期单独按有效对话时间计算。
 
 原名 `codex-session-renamer`，升级方法见[从 codex-session-renamer 升级](#从-codex-session-renamer-升级)。
 
@@ -12,7 +12,7 @@
 
 | 能力 | 行为 |
 | --- | --- |
-| Codex 与 Claude Code | 可在 Codex、Claude 桌面 App 的 Code 页，以及终端或 IDE 里的 Claude Code 中使用。 |
+| 多客户端自动识别 | 可在 Codex、Claude 桌面 App 的 Code 页、终端或 IDE 里的 Claude Code 以及 Google Antigravity 中使用；按运行环境变量自动识别当前客户端，未知环境直接报错阻断，绝不误改其他客户端的会话。 |
 | 语义化标题 | 根据完整会话的目标演进识别核心主题，再用实际结果补充。 |
 | 最后对话日期 | 按系统当前时区，在标题中加入对应会话最后一次有效对话的日期。 |
 | 手动增量执行 | 每批检查 20 条；发现任一不合规标题就重命名整批，首个全合规批次立即停止。 |
@@ -69,7 +69,8 @@ language=ja
 - 以下任一环境：
   - OpenAI Codex，可以使用本地会话管理工具，并且本地存在 `~/.codex/state_5.sqlite` 会话目录；
   - Claude 桌面 App 的 Code 页，用它的 `set_session_title` 工具改名；
-  - 终端或 IDE 里的 Claude Code，会话记录位于 `~/.claude/projects`（或 `$CLAUDE_CONFIG_DIR/projects`）。
+  - 终端或 IDE 里的 Claude Code，会话记录位于 `~/.claude/projects`（或 `$CLAUDE_CONFIG_DIR/projects`）；
+  - Google Antigravity，提供本地 `ConversationService` 环境变量（`ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`），会话记录位于 `~/.gemini/antigravity/brain`（或 `$ANTIGRAVITY_APP_DATA_DIR/brain`）。
 - Node.js 20 或更高版本。读取压缩后的会话记录需要 Node.js 22.15+ / 23.8+；更早的版本需要 `PATH` 中有 `zstd` 命令。
 - `sqlite3` 已加入 `PATH`（仅 Codex 需要）。
 - 已在 macOS 上测试。Windows（`%APPDATA%\Claude\claude-code-sessions`）和 Linux（`~/.config/Claude/claude-code-sessions`）上的 Claude 桌面 App 会话目录是按惯例推断的，未经测试。
@@ -84,15 +85,15 @@ language=ja
 
 Codex 会使用内置的 Skill Installer，把 Skill 安装到 `$CODEX_HOME/skills`。安装完成后，下一轮对话即可使用。
 
-## 在 Claude Code 中安装
+## 在 Claude Code 与 Antigravity 中安装
 
-把仓库克隆到个人 skills 目录，桌面 App 的 Code 页和终端里的 Claude Code 都会读取它：
+把仓库克隆到 `~/.claude/skills/agent-session-renamer`，Claude 桌面 App 的 Code 页、终端里的 Claude Code 以及自动扫描 `~/.claude/skills`（或 `~/.agents/skills`）的 Antigravity 都会读取它：
 
 ```bash
 git clone https://github.com/RuntianLee/agent-session-renamer ~/.claude/skills/agent-session-renamer
 ```
 
-之后运行 `/agent-session-renamer`，或者直接让 Claude 修复近期会话标题。Skill 会自动判断当前是在桌面 App 还是终端里运行；也可以用 `platform=claude-desktop` 或 `platform=claude-cli` 指定。
+之后运行 `/agent-session-renamer`，或者直接让 Agent 修复近期会话标题。采集脚本会根据宿主注入的环境变量自动判断当前是在 Codex、Claude 桌面 App、终端 Claude Code 还是 Antigravity 中运行（无法识别时会直接停止，不会回退修改其他工具的会话）；也可以用 `platform=codex`、`platform=claude-desktop`、`platform=claude-cli` 或 `platform=antigravity` 显式指定。
 
 ## 从 codex-session-renamer 升级
 
@@ -142,10 +143,11 @@ git clone https://github.com/RuntianLee/agent-session-renamer ~/.claude/skills/a
    | `codex` | Codex 根会话 | App 的 `recency_at_ms` | `session_index.jsonl` 中时间最新的记录，没有时用 SQLite |
    | `claude-desktop` | 有本地会话记录的 Code 会话，取自唯一有会话的那个桌面 App 账号 | App 中的最后活跃时间 | 桌面 App 显示的标题 |
    | `claude-cli` | 不属于任何桌面 App 账号、且包含用户目标的终端或 IDE 会话记录 | 会话记录文件的修改时间 | 最新一条 `custom-title` 记录 |
+   | `antigravity` | 存在本地 `brain/<id>` 会话记录的 Antigravity 根会话 | `ConversationService` 更新时间 | `annotations.title` |
 
 3. 每批最多检查 20 个会话，返回 `batchCompliant` 和 `noncompliantCount`；每个标题的日期单独按该会话的有效对话时间计算。
 4. 如果返回的标题全部合规，立即停止。
-5. 如果存在任一不合规标题，保存该批 ID 和下一批 offset，按这些固定 ID 读取上下文并重命名整批：Codex 用 `set_thread_title`，桌面 App 用 `set_session_title`，终端用 `claude-cli-rename.mjs`。
+5. 如果存在任一不合规标题，保存该批 ID 和下一批 offset，按这些固定 ID 读取上下文并重命名整批：Codex 用 `set_thread_title`，Claude 桌面 App 用 `set_session_title`，终端用 `claude-cli-rename.mjs`，Antigravity 用 `antigravity-rename.mjs`。
 6. 对已归档的 Codex 会话或桌面 App 会话临时解除归档，重命名后恢复原状态；写入失败时也恢复归档状态。你在桌面 App 中拒绝的改名记为跳过。
 7. 按同一批 ID 复查实际标题和归档状态；未持久化的写入重试一次，仍失败则报告并停止。
 8. 修复批次验证通过后，按原先保存的 offset 继续；遇到下一批原本就全合规的标题或到达末尾时停止。
@@ -164,7 +166,7 @@ git clone https://github.com/RuntianLee/agent-session-renamer ~/.claude/skills/a
 
 ### `scripts/`
 
-这个文件夹存放检查标题、准备会话信息的辅助脚本。`collect-session-contexts.mjs --platform codex|claude-desktop|claude-cli` 分别读取 Codex 的会话目录、Claude 桌面 App 的会话列表或终端 Claude Code 的会话记录；各平台的读取逻辑在 `scripts/lib/` 里。
+这个文件夹存放检查标题、准备会话信息的辅助脚本。`collect-session-contexts.mjs`（默认 `--platform auto`，也可显式传 `codex|claude-desktop|claude-cli|antigravity`）按当前宿主环境变量自动识别客户端，分别读取 Codex 的会话目录、Claude 桌面 App 的会话列表、终端 Claude Code 的会话记录，或 Antigravity 的本地 `ConversationService` 与 `brain/` 会话记录；各平台的读取逻辑在 `scripts/lib/` 里。
 
 简单来说，脚本会：
 
@@ -185,7 +187,7 @@ git clone https://github.com/RuntianLee/agent-session-renamer ~/.claude/skills/a
 | --- | --- |
 | 会话内容 | 只在本地读取，用于提取精简的命名上下文。 |
 | 数据库 | 只查询会话元数据，不直接向 SQLite 写入标题。 |
-| 重命名 | Codex 和 Claude 桌面 App 使用各自的官方会话工具。终端里的 Claude Code 会话，只在会话记录末尾追加一条 `custom-title` 记录（与 Claude Agent SDK 的 `renameSession()` 写入的记录相同），记录里的其他内容不变。 |
+| 重命名 | Codex 和 Claude 桌面 App 使用各自的官方会话工具。终端里的 Claude Code 会话只在会话记录末尾追加一条 `custom-title` 记录（与 Claude Agent SDK 的 `renameSession()` 相同）。Antigravity 通过本地官方 `ConversationService/UpdateConversation` 接口更新 `annotations.title`。 |
 | 归档任务 | 重命名后恢复原来的归档状态。 |
 | 排除范围 | 永不选择 ChatGPT 对话、claude.ai 云端会话和子代理会话。终端模式拒绝修改归桌面 App 管理的会话。 |
 | 自动化 | 永不创建或更新定时自动化。 |
@@ -201,13 +203,16 @@ git clone https://github.com/RuntianLee/agent-session-renamer ~/.claude/skills/a
 ├── agents/
 │   └── openai.yaml
 ├── scripts/
+│   ├── antigravity-rename.mjs
+│   ├── claude-cli-rename.mjs
 │   ├── collect-session-contexts.mjs
 │   ├── title-template.mjs
-│   ├── claude-cli-rename.mjs
 │   └── lib/
+│       ├── antigravity-source.mjs
 │       ├── claude-source.mjs
 │       ├── codex-source.mjs
 │       ├── context.mjs
+│       ├── detect-platform.mjs
 │       └── title-template.mjs
 └── tests/
     └── collect-session-contexts.test.mjs

@@ -973,6 +973,10 @@ test("auto platform detection routes each client and blocks unknown or ambiguous
       // Active session uses today's date instead of its 1970 creation fallback.
       assert.equal(codex.sessions[0].date, new Date().toISOString().slice(0, 10));
 
+      // The Claude Code IDE extension exports its port to every editor terminal,
+      // so it does not mean Claude is the client running the skill.
+      assert.equal(runAuto({ CODEX_THREAD_ID: "codex-root", CLAUDE_CODE_SSE_PORT: "12345" }).platform, "codex");
+
       const desktop = runAuto({ CLAUDE_CODE_ACCOUNT_UUID: "acc", CLAUDE_CODE_ORGANIZATION_UUID: "org", CLAUDECODE: "1" });
       assert.equal(desktop.platform, "claude-desktop");
       assert.deepEqual(desktop.sessions.map(s => s.id), ["local_desk"]);

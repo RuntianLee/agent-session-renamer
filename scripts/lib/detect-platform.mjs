@@ -22,9 +22,9 @@ export function resolvePlatform(requested, env = process.env) {
     (env.CLAUDE_CODE_ACCOUNT_UUID && env.CLAUDE_CODE_ORGANIZATION_UUID)
     || env.CLAUDE_CODE_ENTRYPOINT === "claude-desktop"
   );
-  const hasClaudeCli = !hasClaudeDesktop && Boolean(
-    env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT || env.CLAUDE_CODE_SSE_PORT
-  );
+  // CLAUDE_CODE_SSE_PORT is not a signal: the Claude Code IDE extension exports
+  // it to every editor terminal, including ones running other clients.
+  const hasClaudeCli = !hasClaudeDesktop && Boolean(env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT);
 
   const detected = [
     hasAntigravity && "antigravity",
